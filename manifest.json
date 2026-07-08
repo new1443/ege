@@ -1,0 +1,16 @@
+{
+  "name": "نظام الإدارة العقارية والزراعية",
+  "short_name": "الإدارة العقارية",
+  "description": "نظام لإدارة المستأجرين والمساحات والإيجارات والتعديات",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f2340",
+  "theme_color": "#0f2340",
+  "dir": "rtl",
+  "lang": "ar",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

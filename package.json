@@ -1,0 +1,10 @@
+{
+  "name": "agri-realestate-management",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "نظام الإدارة العقارية والزراعية - PWA بواجهة عربية (Supabase + Cloudflare Pages)",
+  "scripts": {
+    "dev": "npx serve src -l 8080"
+  }
+}
