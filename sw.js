@@ -1,4 +1,4 @@
-const CACHE_NAME = "agri-realestate-v4";
+const CACHE_NAME = "agri-realestate-v5";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
