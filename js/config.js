@@ -6,13 +6,13 @@
 // من: Supabase Dashboard → Project Settings → API
 
 const DEV_CONFIG = {
-  SUPABASE_URL: "https://YOUR-DEV-PROJECT-REF.supabase.co",
-  SUPABASE_ANON_KEY: "YOUR-DEV-ANON-PUBLIC-KEY",
+  SUPABASE_URL: "https://nmlibdgiegjeamaeeqll.supabase.co",
+  SUPABASE_ANON_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5tbGliZGdpZWdqZWFtYWVlcWxsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM0OTg3NDIsImV4cCI6MjA5OTA3NDc0Mn0.n1wXZAovwJGxse-D0GmxIq6FuqEo75IdczTUsL7rfcM",
 };
 
 const PROD_CONFIG = {
-  SUPABASE_URL: "https://YOUR-PROD-PROJECT-REF.supabase.co",
-  SUPABASE_ANON_KEY: "YOUR-PROD-ANON-PUBLIC-KEY",
+  SUPABASE_URL: "https://nmlibdgiegjeamaeeqll.supabase.co",
+  SUPABASE_ANON_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5tbGliZGdpZWdqZWFtYWVlcWxsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM0OTg3NDIsImV4cCI6MjA5OTA3NDc0Mn0.n1wXZAovwJGxse-D0GmxIq6FuqEo75IdczTUsL7rfcM",
 };
 
 // ------------------------------------------------------------
