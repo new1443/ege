@@ -7,10 +7,11 @@
 
 التبويبات الخمسة: 🔍 البحث · 🧮 العمليات الحسابية · 📝 المذكرة · 👤 حسابي · ⚙️ الإدارة (للمسؤول فقط).
 
-> هذه النسخة تشمل **المرحلتين 1 و2** كاملتين من تقرير التحليل: Pagination حقيقي، معالجة أخطاء
-> موحدة، رفع ملفات فعلي لـ Storage، فصل Dev/Prod، نسخ احتياطي دوري، مكوّنات UI موحّدة، روابط
-> قابلة للمشاركة (Router)، ربط أسعار الإيجار بقاعدة البيانات، تقسيم `admin.js` إلى وحدات، و
-> `debounce` مركزي.
+> هذه النسخة تشمل **المرحلتين 1 و2** كاملتين من تقرير التحليل، بالإضافة إلى **كل إصلاحات
+> تقرير التدقيق الشامل** (راجع القسم 13 أدناه): إغلاق ثغرة كشف روابط النسخ الاحتياطية/التقارير،
+> استعادة (Restore) فعلية للنسخ الاحتياطية، إشعارات Web Push حقيقية لتذكيرات الاستحقاق،
+> منع تكرار المستأجرين على مستوى القاعدة والواجهة، إلغاء تداخل طلبات البحث (AbortController)،
+> تخزين مؤقت للعمل دون اتصال، وتحويل bucket الوثائق إلى خاص مع فحص نوع الملف.
 
 ---
 
@@ -19,27 +20,25 @@
 ```
 ├── index.html                 ← نقطة الدخول (17 سطراً فقط، يستدعي js/app.js)
 ├── manifest.json               ← PWA
-├── sw.js                       ← Service Worker (عمل بلا اتصال + استقبال إشعارات Push)
+├── sw.js                       ← Service Worker (عمل بلا اتصال)
 ├── icons/                      ← أيقونات التطبيق
 ├── css/style.css
 ├── js/
-│   ├── config.js               ← ★ بيانات Supabase (DEV_CONFIG/PROD_CONFIG) + VAPID_PUBLIC_KEY
+│   ├── config.js               ← ★ ضع هنا بيانات Supabase (DEV_CONFIG / PROD_CONFIG)
 │   ├── supabaseClient.js
 │   ├── auth.js
 │   ├── theme.js
 │   ├── router.js               ← History API: روابط قابلة للمشاركة بين التبويبات/الأقسام
 │   ├── errorHandler.js         ← معالجة أخطاء موحدة + Toast عربية
-│   ├── onboarding.js           ← جولة تعريفية لأول تسجيل دخول (localStorage: onboarding_seen)
-│   ├── notifications.js        ← تفعيل/إيقاف إشعارات Push (Web Push API)
 │   ├── pagination.js           ← مكوّن Pagination حقيقي قابل لإعادة الاستخدام
-│   ├── rentPricesRepo.js       ← أسعار إيجار الفدان (جدول rent_prices في Supabase)
-│   ├── search.js               (تبويب البحث — بحث مع إلغاء الطلبات القديمة عبر AbortController)
+│   ├── rentPricesRepo.js       ← أسعار إيجار الفدان + Fallback محلي عند انقطاع الاتصال
+│   ├── notifications.js        ← ★ جديد: اشتراك/إلغاء Web Push لتذكيرات الاستحقاق
+│   ├── search.js               (تبويب البحث: AbortController + تخزين مؤقت IndexedDB لآخر 50 مستأجراً)
 │   ├── tenant.js               (صفحة ملف المستأجر الموحدة: مساحات/تعديات/وثائق/مالي)
 │   ├── calculator.js           (نواة حسابات رياضية بحتة: فدان/قيراط/سهم + الإيجار)
 │   ├── calculatorTab.js        (واجهة تبويب الحاسبة)
 │   ├── notes.js                (تبويب المذكرة)
-│   ├── account.js              (تبويب حسابي — يشمل تفعيل إشعارات Push)
-│   ├── reportModal.js / reportService.js  (توليد التقارير — المرحلة 3)
+│   ├── account.js              (تبويب حسابي — يشمل تفعيل/تعطيل تذكير الاستحقاقات فعلياً)
 │   ├── utils/
 │   │   ├── debounce.js         ← دالة debounce مركزية واحدة (بدل التكرار في كل ملف)
 │   │   └── uiState.js          ← مكوّنات موحّدة لحالات تحميل/فارغ/خطأ
@@ -47,23 +46,24 @@
 │       ├── index.js            (نقطة الدخول: يجمّع الأقسام + Router للأقسام الفرعية)
 │       ├── shared.js           (أدوات مشتركة: بحث مستأجر بالاقتراحات، إلخ)
 │       ├── dashboard.js        (لوحة المؤشرات KPI)
-│       ├── tenants.js          (يشمل التحقق المسبق من تكرار الجريدة/الاسم+الناحية)
-│       ├── areas.js / violations.js / documents.js
+│       ├── tenants.js          (يشمل التحقق المسبق من تكرار المستأجرين)
+│       ├── documents.js        (رفع خاص + فحص MIME + روابط موقّتة createSignedUrl)
+│       ├── areas.js / violations.js
 │       ├── rents.js / payments.js / users.js
-│       └── backups.js          (يشمل زر "استعادة" لأي نسخة تحتوي file_path)
+│       ├── backups.js          (سجل + تصدير CSV + ★ استعادة (Restore) فعلية)
 ├── database/
 │   ├── 001_base_schema.sql     ← المخطط الأساسي — نفّذه أولاً
-│   ├── 002_enhancements.sql    ← أدوار، RLS كاملة، فهارس، حذف ناعم، بحث موحّد، جدول rent_prices
-│   ├── 003_storage_setup.sql   ← bucket الوثائق العام + bucket النسخ الاحتياطية الخاص
-│   ├── 004_reports_setup.sql   ← bucket التقارير + جدول generated_reports (المرحلة 3)
-│   ├── 005_add_unique_constraints.sql  ← منع تكرار رقم الجريدة / الاسم+الناحية
-│   ├── 006_backups_file_path.sql       ← عمود file_path لدعم استعادة النسخ الاحتياطية
-│   └── 007_push_subscriptions.sql      ← جدول اشتراكات إشعارات Push
+│   ├── 002_enhancements.sql    ← أدوار، RLS كاملة، فهارس، حذف ناعم، بحث موحّد، جدول rent_prices — ثانياً
+│   ├── 003_storage_setup.sql   ← bucket الوثائق + bucket النسخ الاحتياطية — ثالثاً
+│   ├── 004_reports_setup.sql   ← bucket ونظام التقارير — رابعاً
+│   ├── 006_fix_rls_backups_reports.sql  ← ★ إصلاح أمني حرج + دالة الاستعادة الذرّية — خامساً
+│   ├── 007_push_subscriptions.sql       ← ★ جدول اشتراكات Web Push — سادساً
+│   └── 008_add_unique_constraints.sql   ← ★ منع تكرار المستأجرين على مستوى القاعدة — سابعاً
 ├── supabase/functions/
-│   ├── backup/index.ts             ← Edge Function للنسخ الاحتياطي الدوري
-│   ├── generate-report/index.ts    ← Edge Function توليد التقارير (المرحلة 3)
-│   ├── send-notifications/index.ts ← Edge Function إشعارات Push لاستحقاقات الإيجار
-│   └── restore-backup/index.ts     ← Edge Function استعادة نسخة احتياطية من Storage
+│   ├── backup/index.ts           ← النسخ الاحتياطي الدوري
+│   ├── restore-backup/index.ts   ← ★ جديد: استعادة نسخة احتياطية (دمج/استبدال)
+│   ├── send-notifications/index.ts ← ★ جديد: إرسال تذكيرات الاستحقاق عبر Web Push
+│   └── generate-report/index.ts  ← توليد التقارير
 ├── package.json
 └── README.md
 ```
@@ -78,12 +78,19 @@
 1. أنشئ **مشروعين** منفصلين على [supabase.com](https://supabase.com) — واحد للتطوير وآخر
    للإنتاج (الخطة المجانية كافية لكل منهما). يمكنك البدء بمشروع واحد فقط والاكتفاء به لو كان
    المشروع صغيراً، لكن يُنصح بالفصل قبل أي نشر فعلي.
-2. على **كل مشروع** (تطوير وإنتاج)، من **SQL Editor**، نفّذ الملفات الثلاثة **بالترتيب** (كل
+2. على **كل مشروع** (تطوير وإنتاج)، من **SQL Editor**، نفّذ الملفات **بالترتيب** (كل
    ملف في استعلام منفصل ثم Run):
    - `database/001_base_schema.sql`
    - `database/002_enhancements.sql`
-   - `database/003_storage_setup.sql` (ينشئ bucket `documents` عام القراءة، وbucket `backups`
-     خاص، مع سياسات RLS لكل منهما)
+   - `database/003_storage_setup.sql` (ينشئ bucket `documents` وbucket `backups` مع سياسات RLS)
+   - `database/004_reports_setup.sql` (bucket ونظام التقارير)
+   - `database/006_fix_rls_backups_reports.sql` — ★ **إلزامي وحرج**: يغلق ثغرة كانت تسمح لأي
+     مستخدم مسجّل دخول (حتى viewer) بقراءة روابط تحميل النسخ الاحتياطية والتقارير، ويحوّل
+     bucket `documents` إلى خاص، وينشئ دالة الاستعادة الذرّية `restore_apply_snapshot`.
+   - `database/007_push_subscriptions.sql` — جدول اشتراكات Web Push.
+   - `database/008_add_unique_constraints.sql` — فهارس فريدة تمنع تكرار المستأجرين.
+   
+   (لا يوجد ملف `005` — الترقيم يتبع تسلسل تقرير التدقيق كما طُلب.)
 3. من **Authentication → Providers**، تأكد أن Email مفعّل (الوضع الافتراضي).
 4. أنشئ أول مستخدم (المسؤول) من **Authentication → Users → Add user**، ثم من
    **Table Editor → profiles** غيّر عمود `role` لهذا المستخدم إلى `admin` يدوياً (مرة واحدة
@@ -151,10 +158,10 @@ supabase secrets set BACKUP_SECRET=ضع-قيمة-عشوائية-قوية-هنا
 
 بعد كل تشغيل، تظهر النسخة تلقائياً في تبويب **الإدارة → النسخ الاحتياطية**.
 
-⚠️ **ملاحظة أمنية**: bucket `documents` عام القراءة لسهولة حفظ الرابط العام مباشرة بعد الرفع.
-إن كانت الوثائق تحتوي بيانات حسّاسة، يُفضّل جعله خاصاً واستخدام `createSignedUrl()` بدلاً من
-`getPublicUrl()` — عدّل ذلك في `uploadDocumentFile()` بملف `js/admin/documents.js` وفي
-`003_storage_setup.sql`.
+✅ **تحديث أمني (تم تنفيذه)**: bucket `documents` أصبح **خاصاً** (وليس عام القراءة كما كان)
+بعد تنفيذ `006_fix_rls_backups_reports.sql`. الواجهة (`js/admin/documents.js` و`js/tenant.js`)
+تستخدم الآن `createSignedUrl()` لتوليد رابط صالح لخمس دقائق فقط عند فتح الملف فعلياً، بدل رابط
+عام دائم. كما تُفحص أنواع الملفات (MIME) قبل الرفع (PDF/JPG/PNG/WEBP/DOC/DOCX فقط).
 
 ---
 
@@ -187,63 +194,54 @@ Gotenberg) من داخل هذه الدالة بدلاً من الرفع المب
 
 ---
 
-## 5ج) نشر Edge Functions الجديدة: إشعارات الاستحقاق + استعادة النسخ الاحتياطية
+## 5ج) نشر Edge Function الاستعادة (Restore) — إصلاح قسم 2 د من تقرير التدقيق
 
-### أولاً: نفّذ ملفات SQL الجديدة بالترتيب (من SQL Editor في Supabase)
-```
-database/005_add_unique_constraints.sql   -- منع تكرار رقم الجريدة / الاسم+الناحية
-database/006_backups_file_path.sql        -- عمود file_path لدعم استعادة النسخ
-database/007_push_subscriptions.sql       -- جدول اشتراكات إشعارات Push
-```
-⚠️ إن فشل `005_add_unique_constraints.sql` بخطأ "duplicate key"، يعني وجود بيانات مكررة
-فعلياً حالياً في `main_data` — الملف نفسه يحتوي استعلامين في آخره لتحديدها؛ عالجها
-(بالأرشفة أو التصحيح اليدوي) ثم أعد تنفيذ الملف.
-
-### ثانياً: إشعارات Push للاستحقاقات — `send-notifications`
-
-1. أنشئ زوج مفاتيح VAPID (مرة واحدة فقط لكل مشروع):
-   ```bash
-   npx web-push generate-vapid-keys
-   ```
-2. ضع **المفتاح العام** الناتج في `js/config.js` داخل `VAPID_PUBLIC_KEY`.
-3. انشر الدالة وسجّل الأسرار (المفتاح **الخاص** لا يوضع أبداً في كود الواجهة):
-   ```bash
-   supabase functions deploy send-notifications
-   supabase secrets set VAPID_PUBLIC_KEY=المفتاح-العام-نفسه-من-config.js
-   supabase secrets set VAPID_PRIVATE_KEY=المفتاح-الخاص-الناتج-من-الأمر-أعلاه
-   supabase secrets set VAPID_SUBJECT=mailto:admin@your-domain.com
-   supabase secrets set NOTIFY_SECRET=ضع-قيمة-عشوائية-قوية-هنا
-   ```
-4. **التجربة اليدوية فوراً** (بدل انتظار الجدولة):
-   ```bash
-   curl -X POST "https://<PROJECT-REF>.functions.supabase.co/send-notifications" \
-        -H "x-notify-secret: <NOTIFY_SECRET>"
-   ```
-5. **الجدولة اليومية التلقائية**: نفّذ أمر `cron.schedule(...)` الموجود كتعليق في نهاية
-   `database/007_push_subscriptions.sql` (بعد تفعيل `pg_cron`/`pg_net` من
-   **Database → Extensions**، واستبدال `<PROJECT-REF>` و`<NOTIFY_SECRET>`)، أو استخدم
-   خدمة جدولة خارجية مثل [cron-job.org](https://cron-job.org) لاستدعاء نفس رابط الدالة
-   يومياً مع نفس الترويسة.
-
-المستخدم يفعّل الإشعارات من تبويب **👤 حسابي → 🔔 إشعارات المتصفح**؛ يصل الإشعار فقط
-للمستخدمين الذين دورهم `admin`/`editor` **و** مفعّلين "تذكير الاستحقاقات" في نفس التبويب.
-
-### ثالثاً: استعادة النسخ الاحتياطية — `restore-backup`
+بعد تنفيذ `006_fix_rls_backups_reports.sql` (ينشئ دالة `restore_apply_snapshot` المطلوبة):
 
 ```bash
 supabase functions deploy restore-backup
 ```
-لا حاجة لأسرار إضافية (تستخدم `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` التلقائيتين،
-وتتحقق من صلاحية `admin` بنفسها عبر جدول `profiles` قبل تنفيذ أي استعادة). الاستعادة تظهر
-كزر "↩️ استعادة" بجانب أي نسخة تحتوي `file_path` في تبويب **الإدارة → النسخ الاحتياطية**
-(النسخ الموثّقة يدوياً بدون رفع ملف فعلي لا تُظهر الزر لأنه لا يوجد ملف لاستعادته).
 
-⚠️ **الاستعادة تستبدل بيانات حالية** (عبر `upsert` بمطابقة `id`) — يظهر تحذير صريح في
-نافذة التأكيد قبل التنفيذ، ويُسجَّل كل تشغيل في `system_logs` وفي سجل نشاط الحساب.
+لا حاجة لأسرار إضافية (تستخدم `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` التلقائيتين، وتتحقق
+من صلاحية `admin` عبر التوكن المُرسَل من الواجهة). زر "♻️ استعادة" يظهر تلقائياً في تبويب
+**الإدارة → النسخ الاحتياطية** أمام كل نسخة تلقائية (التي تملك `file_path`)، لمن دوره `admin`
+فقط، مع نافذة تأكيد تتيح اختيار **دمج** (upsert فوق الموجود، موصى به) أو **استبدال كامل**
+(حذف الجداول المستهدفة أولاً). العملية بأكملها ذرّية (Transaction واحدة) — فشل جدول واحد
+يُلغي كل التغييرات.
+
+⚠️ جرّب الاستعادة على مشروع **التطوير** أولاً قبل أي استخدام فعلي على الإنتاج.
 
 ---
 
+## 5د) نشر Edge Function إشعارات الاستحقاق (Web Push) — إصلاح قسم 0 من تقرير التدقيق
 
+هذه الميزة كانت موصوفة كمُنجزة (عمود `profiles.notify_due` موجود منذ البداية) لكن بلا أي كود
+يستهلكها فعلياً. الخطوات:
+
+1. **وَلِّد زوج مفاتيح VAPID** (مرة واحدة لكل مشروع):
+   ```bash
+   npx web-push generate-vapid-keys
+   ```
+2. ضع **المفتاح العام** في `js/config.js` (`VAPID_PUBLIC_KEY`).
+3. ضع **المفتاح الخاص** كسرّ للدالة (لا تضعه أبداً في كود الواجهة):
+   ```bash
+   supabase functions deploy send-notifications
+   supabase secrets set VAPID_PUBLIC_KEY=... VAPID_PRIVATE_KEY=... VAPID_SUBJECT=mailto:you@example.com
+   supabase secrets set NOTIFY_SECRET=قيمة-عشوائية-قوية   # اختياري لكن يُنصح به
+   ```
+4. لتفعيل التشغيل اليومي التلقائي، نفّذ أمر `cron.schedule(...)` الموجود كتعليق في نهاية
+   `supabase/functions/send-notifications/index.ts` (بعد تفعيل `pg_cron`/`pg_net`).
+
+كل مستخدم يفعّل التذكير بنفسه من تبويب **حسابي → الإعدادات → تذكير الاستحقاقات** (يطلب إذن
+المتصفح ويسجّل اشتراك الجهاز في `push_subscriptions`). الدالة ترسل إشعاراً لكل استحقاق خلال
+7 أيام قادمة لكل من فعّل التذكير، وتحذف تلقائياً أي اشتراك جهاز لم يعد صالحاً (410/404).
+
+> ملاحظة توافق: بعض متصفحات iOS تدعم Web Push فقط للتطبيقات "المثبَّتة" على الشاشة الرئيسية
+> (Add to Home Screen)، وليس داخل تبويب Safari العادي.
+
+---
+
+## 6) رفع الكود على GitHub
 
 ```bash
 git init
@@ -319,17 +317,24 @@ git push -u origin main
 
 ## 12) خارطة الطريق المتبقية (اختيارية لمراحل قادمة)
 
-تم تنفيذ كل بنود المرحلة 3 (🟢) الأساسية من تقرير التحليل في هذا التسليم:
-- ✅ جولة تعريفية (Onboarding) لأول تسجيل دخول — `js/onboarding.js`.
-- ✅ إشعارات Push فعلية لتذكيرات استحقاق الإيجار — `js/notifications.js` +
-  `supabase/functions/send-notifications`.
-- ✅ استعادة النسخ الاحتياطية من الواجهة — `supabase/functions/restore-backup`.
-- ✅ إلغاء طلبات البحث القديمة تلقائياً عبر `AbortController` — `js/search.js`.
-- ✅ منع تكرار رقم الجريدة/اسم المستأجر — `database/005_add_unique_constraints.sql` +
-  تحقق مسبق في `js/admin/tenants.js`.
+بعد تنفيذ إصلاحات تقرير التدقيق الشامل (راجع القسم 13)، تبقّى فقط بنود اختيارية غير حرجة:
+- عرض ملف تعريف مستأجر كامل دون اتصال (حالياً: قائمة "آخر ملفات تم فتحها" فقط تعمل دون اتصال
+  في تبويب البحث؛ فتح ملف المستأجر الكامل بكل تبويباته الفرعية لا يزال يتطلب اتصالاً).
+  التمديد الطبيعي: كتابة استجابات `tenant.js` نفسها في IndexedDB أيضاً.
+- رسالة "تحديث متاح" اختيارية في Service Worker بدل التحديث الصامت عند إعادة فتح التطبيق.
+- توليد تقارير PDF ثنائية مباشرة (بدل HTML→طباعة) عبر خدمة خارجية مثل Gotenberg (راجع القسم 5ب).
 
-نقاط اختيارية لمراحل مستقبلية أبعد:
-- تذكير Push مشابه للمذكرة الشخصية (الحقل `profiles.notify_notes` جاهز، لم يُربط بعد).
-- ملف PDF ثنائي حقيقي للتقارير بدل HTML→طباعة (يتطلب خدمة تحويل خارجية، انظر القسم 5ب).
-- شاشة "إعادة عرض الجولة التعريفية" يدوياً من تبويب حسابي (حالياً تظهر تلقائياً مرة واحدة
-  فقط؛ يمكن استدعاء `startOnboardingTour()` من `js/onboarding.js` من أي زر مستقبلاً).
+---
+
+## 13) ملخص إصلاحات تقرير التدقيق الشامل (هذا التسليم)
+
+| البند | الحالة | أين |
+|---|---|---|
+| 🔴 ثغرة كشف روابط backups/generated_reports لأي مستخدم مصادَق | ✅ أُغلقت | `006_fix_rls_backups_reports.sql` |
+| 🔴 استعادة (Restore) فعلية للنسخ الاحتياطية | ✅ مُنفَّذة (دمج/استبدال، ذرّية بالكامل) | `restore-backup/index.ts` + `admin/backups.js` |
+| 🟡 إشعارات Web Push لتذكير الاستحقاقات | ✅ مُنفَّذة | `notifications.js` + `send-notifications/index.ts` + `sw.js` + `007_push_subscriptions.sql` |
+| 🟡 AbortController لمنع تداخل طلبات البحث | ✅ مُنفَّذ | `search.js` |
+| 🟡 منع تكرار المستأجرين | ✅ مُنفَّذ (فحص مسبق بالواجهة + فهارس فريدة بالقاعدة) | `admin/tenants.js` + `008_add_unique_constraints.sql` |
+| 🟡 تخزين مؤقت للعمل دون اتصال (آخر 50 مستأجراً) | ✅ مُنفَّذ جزئياً (قائمة "آخر الملفات" فقط) | `search.js` (IndexedDB) |
+| 🟡 Fallback محلي لأسعار الإيجار | ✅ مُنفَّذ | `rentPricesRepo.js` (localStorage) |
+| 🟢 bucket الوثائق خاص + فحص MIME | ✅ مُنفَّذ | `006_fix_rls_backups_reports.sql` + `admin/documents.js` |

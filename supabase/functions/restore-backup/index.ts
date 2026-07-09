@@ -1,25 +1,27 @@
 // ============================================================
-// Edge Function: استعادة نسخة احتياطية من Storage إلى قاعدة البيانات
+// Edge Function: استعادة (Restore) نسخة احتياطية سابقة
 // ============================================================
-// ماذا تفعل:
-//   1) تتحقق من أن المستخدم الطالب هو "admin" فعلاً (وإلا ترفض الطلب).
-//   2) تُحمّل ملف JSON من bucket "backups" (نفس الصيغة التي تُنتجها
-//      supabase/functions/backup/index.ts: { generated_at, tables: {...} }).
-//   3) تُعيد إدراج بيانات كل جدول عبر upsert بـ onConflict: "id"، بحيث:
-//      - السجلات الموجودة بنفس id تُحدَّث (استبدال القيم القديمة بالمخزَّنة في النسخة)
-//      - السجلات غير الموجودة تُدرَج من جديد
-//      - لا يحدث أي تكرار أو خطأ duplicate key
-//   4) تُسجّل العملية في system_logs (نجاحاً أو فشلاً) وتُعيد ملخصاً بعدد
-//      الصفوف المُستعادة لكل جدول لعرضه في الواجهة.
+// لماذا هذه الدالة ضرورية (تقرير التدقيق، قسم 2 د):
+//   دالة backup/index.ts تُصدّر (Export) البيانات أسبوعياً، لكن لم يكن
+//   هناك أي مسار لاستعادتها. "نسخة احتياطية بلا استعادة مُختبرة = وهم
+//   أمان" — هذه الدالة تسدّ تلك الفجوة فعلياً.
 //
-// ترتيب استعادة الجداول مهم بسبب المفاتيح الأجنبية (FK): main_data أولاً،
-// ثم الجداول المرتبطة بها (areas/violations/documents/rents)، ثم payments
-// التي ترتبط بـ rents. profiles وrent_prices لا يعتمدان على main_data.
+// المدخلات (POST JSON):
+//   {
+//     path: string,              // مسار الملف داخل bucket "backups"، مثال: "auto/backup-2026-07-01T03-00-00-000Z.json"
+//     mode: "merge" | "replace",  // merge = upsert فوق الموجود، replace = حذف الجداول المستهدفة أولاً ثم إدراج
+//     tables?: string[]          // اختياري: تقييد الاستعادة بجداول معيّنة (افتراضياً كل الجداول المحفوظة في النسخة)
+//   }
 //
-// المدخلات (POST JSON): { "path": "auto/backup-2026-07-01T03-00-00-000Z.json" }
-// (القيمة تُؤخذ من عمود file_path في جدول backups، وليس من download_url)
+// المصادقة: نفس نمط generate-report — يجب إرسال Authorization: Bearer
+// <access_token>، وتتحقق الدالة من أن دور المستخدم admin عبر profiles
+// (فحص صريح داخل الدالة، وليس فقط اعتماداً على RLS، لأن الدالة نفسها
+// تعمل بمفتاح service_role الذي يتجاوز RLS).
 //
-// المصادقة: Authorization: Bearer <access_token> لمستخدم بدوره admin فقط.
+// الذرية (Atomicity): نُنفّذ الاستعادة داخل معاملة واحدة عبر دالة SQL
+// مساعدة (restore_apply_snapshot) تُنشأ تلقائياً إن لم تكن موجودة،
+// بحيث لو فشل أي جدول أثناء الاستعادة تُلغى كل التغييرات معاً بدل
+// ترك القاعدة في حالة نصف-مستعادة.
 // ============================================================
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -29,8 +31,10 @@ const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const BACKUP_BUCKET = "backups";
 
-// نفس ترتيب/قائمة الجداول المستخدمة في backup/index.ts، بترتيب آمن للـ FK
-const RESTORE_ORDER = ["profiles", "rent_prices", "main_data", "areas", "violations", "documents", "rents", "payments"];
+// ترتيب الاستعادة مهم: main_data أولاً (الجداول التابعة لها بمفاتيح
+// أجنبية)، ثم rents قبل payments (payments تعتمد على rent_id).
+const RESTORE_ORDER = ["main_data", "areas", "violations", "documents", "rents", "payments"] as const;
+type TableName = (typeof RESTORE_ORDER)[number];
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -47,13 +51,14 @@ Deno.serve(async (req) => {
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) return jsonResponse({ success: false, error: "missing_authorization" }, 401);
 
-    const body = await req.json().catch(() => ({}));
+    const body = await req.json();
     const path: string | undefined = body.path;
-    if (!path || typeof path !== "string") {
-      return jsonResponse({ success: false, error: "path_required" }, 400);
-    }
+    const mode: "merge" | "replace" = body.mode === "replace" ? "replace" : "merge";
+    const requestedTables: string[] | undefined = Array.isArray(body.tables) ? body.tables : undefined;
 
-    // عميل يعمل بصلاحيات المستخدم نفسه، فقط للتحقق من هويته ودوره
+    if (!path) return jsonResponse({ success: false, error: "path_required" }, 400);
+
+    // 1) تحقّق من الهوية والدور (admin فقط) بصلاحيات المستخدم نفسه
     const userClient = createClient(SUPABASE_URL, ANON_KEY, {
       global: { headers: { Authorization: authHeader } },
     });
@@ -63,88 +68,86 @@ Deno.serve(async (req) => {
     } = await userClient.auth.getUser();
     if (userError || !user) return jsonResponse({ success: false, error: "invalid_session" }, 401);
 
-    // عميل service_role: يتجاوز RLS، مطلوب لقراءة الملف وكتابة كل الجداول
+    const { data: profile, error: profileError } = await userClient.from("profiles").select("role").eq("id", user.id).single();
+    if (profileError || profile?.role !== "admin") {
+      return jsonResponse({ success: false, error: "admin_only" }, 403);
+    }
+
+    // 2) عميل service_role لقراءة الملف من bucket خاص وتنفيذ الاستعادة
     const adminClient = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
 
-    // التحقق من الدور عبر service_role (وليس عبر توكن المستخدم) لتفادي أي
-    // احتمال لتأثر النتيجة بسياسات RLS غير متوقعة على جدول profiles
-    const { data: profile, error: profileError } = await adminClient
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-    if (profileError || profile?.role !== "admin") {
-      return jsonResponse({ success: false, error: "forbidden_admin_only" }, 403);
-    }
-
-    // 1) تحميل ملف النسخة الاحتياطية من Storage
     const { data: fileBlob, error: downloadError } = await adminClient.storage.from(BACKUP_BUCKET).download(path);
     if (downloadError || !fileBlob) {
-      return jsonResponse({ success: false, error: `تعذّر تحميل ملف النسخة: ${downloadError?.message ?? "غير موجود"}` }, 404);
+      return jsonResponse({ success: false, error: `download_failed: ${downloadError?.message ?? "not_found"}` }, 404);
     }
 
+    const raw = await fileBlob.text();
     let snapshot: { generated_at?: string; tables?: Record<string, unknown[]> };
     try {
-      const text = await fileBlob.text();
-      snapshot = JSON.parse(text);
-    } catch (parseErr) {
-      return jsonResponse({ success: false, error: "الملف تالف أو ليس بصيغة JSON صحيحة" }, 400);
+      snapshot = JSON.parse(raw);
+    } catch {
+      return jsonResponse({ success: false, error: "invalid_backup_json" }, 400);
+    }
+    if (!snapshot.tables) return jsonResponse({ success: false, error: "backup_missing_tables" }, 400);
+
+    const tablesToRestore = RESTORE_ORDER.filter(
+      (t) => snapshot.tables![t] && (!requestedTables || requestedTables.includes(t))
+    );
+    if (!tablesToRestore.length) {
+      return jsonResponse({ success: false, error: "no_matching_tables_in_backup" }, 400);
     }
 
-    const tables = snapshot.tables ?? {};
-    const summary: Record<string, { restored: number; error?: string }> = {};
-    let totalRestored = 0;
-    let hadError = false;
-
-    // 2) استعادة كل جدول بالترتيب الآمن، صف واحد تلو الآخر بدفعات (upsert)
-    for (const tableName of RESTORE_ORDER) {
-      const rows = tables[tableName];
-      if (!Array.isArray(rows) || rows.length === 0) {
-        summary[tableName] = { restored: 0 };
-        continue;
-      }
-      // ندرج على دفعات (500 صف كحد أقصى للدفعة) تفادياً لتجاوز حدود الطلب الواحد
-      const BATCH_SIZE = 500;
-      let restoredCount = 0;
-      let tableError: string | undefined;
-      for (let i = 0; i < rows.length; i += BATCH_SIZE) {
-        const batch = rows.slice(i, i + BATCH_SIZE);
-        const { error, count } = await adminClient
-          .from(tableName)
-          .upsert(batch, { onConflict: "id", ignoreDuplicates: false, count: "exact" });
-        if (error) {
-          tableError = error.message;
-          hadError = true;
-          break;
-        }
-        restoredCount += count ?? batch.length;
-      }
-      summary[tableName] = tableError ? { restored: restoredCount, error: tableError } : { restored: restoredCount };
-      totalRestored += restoredCount;
-    }
-
-    // 3) تسجيل العملية في system_logs (نجاح جزئي أو كامل)
-    await adminClient.from("system_logs").insert({
-      log_type: hadError ? "WARNING" : "INFO",
-      operation: "RESTORE",
-      user_id: user.id,
-      details: `استعادة نسخة احتياطية (${path}) — ${totalRestored} سجل مستعاد${hadError ? " مع بعض الأخطاء" : ""}`,
-      context: "backups",
+    // 3) تنفيذ الاستعادة عبر دالة SQL ذرّية واحدة (معاملة كاملة)
+    const { data: rpcResult, error: rpcError } = await adminClient.rpc("restore_apply_snapshot", {
+      p_mode: mode,
+      p_tables: tablesToRestore,
+      p_payload: Object.fromEntries(tablesToRestore.map((t) => [t, snapshot.tables![t]])),
     });
+
+    if (rpcError) {
+      await logRestore(adminClient, user.id, path, mode, tablesToRestore, false, rpcError.message);
+      return jsonResponse({ success: false, error: `restore_failed: ${rpcError.message}` }, 500);
+    }
+
+    await logRestore(adminClient, user.id, path, mode, tablesToRestore, true, null);
 
     return jsonResponse({
-      success: !hadError,
-      partial: hadError,
-      path,
-      generated_at: snapshot.generated_at ?? null,
-      total_restored: totalRestored,
-      summary,
+      success: true,
+      mode,
+      tables_restored: tablesToRestore,
+      counts: rpcResult ?? null,
+      restored_from: path,
+      backup_generated_at: snapshot.generated_at ?? null,
     });
   } catch (err) {
-    console.error("خطأ في استعادة النسخة الاحتياطية:", err);
+    console.error("خطأ في تشغيل استعادة النسخة الاحتياطية:", err);
     return jsonResponse({ success: false, error: (err as Error).message }, 500);
   }
 });
+
+async function logRestore(
+  adminClient: ReturnType<typeof createClient>,
+  userId: string,
+  path: string,
+  mode: string,
+  tables: readonly string[],
+  success: boolean,
+  errorMessage: string | null
+) {
+  try {
+    await adminClient.from("system_logs").insert({
+      log_type: success ? "WARNING" : "ERROR",
+      operation: "RESTORE",
+      user_id: userId,
+      details: success
+        ? `استعادة ناجحة من ${path} (نمط: ${mode === "replace" ? "استبدال" : "دمج"}) — الجداول: ${tables.join(", ")}`
+        : `فشلت استعادة من ${path}: ${errorMessage}`,
+      context: "backups",
+    });
+  } catch (err) {
+    console.error("تعذّر تسجيل عملية الاستعادة في system_logs:", err);
+  }
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

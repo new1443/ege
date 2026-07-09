@@ -1,23 +1,26 @@
 // ============================================================
 // قسم النسخ الاحتياطية: سجل النسخ (تلقائية عبر Edge Function
 // مجدولة + يدوية موثّقة) وتصدير CSV فوري لأهم الجداول، بالإضافة
-// لاستعادة أي نسخة تلقائية (تحتوي مساراً في Storage) بضغطة زر.
+// إلى استعادة (Restore) فعلية للنسخ التلقائية (JSON) عبر Edge
+// Function "restore-backup" — كانت هذه الميزة غائبة تماماً رغم وجود
+// تصدير أسبوعي (تقرير التدقيق، قسم 2 د): "نسخة بلا استعادة مُختبرة
+// هي وهم أمان فقط".
 // ============================================================
 import { supabase, logAction, escapeHtml, handleError, showToast } from "./shared.js";
 import { loadingHTML, emptyHTML, errorHTML } from "../utils/uiState.js";
-import { SUPABASE_URL } from "../config.js";
-import { isAdmin } from "../auth.js";
-
-const RESTORE_FUNCTION_URL = `${SUPABASE_URL}/functions/v1/restore-backup`;
+import { isAdmin, getCurrentProfile } from "../auth.js";
 
 export async function renderBackupsSection(box) {
+  const profile = await getCurrentProfile();
+  const canRestore = isAdmin(profile);
+
   box.innerHTML = `
     <div class="calc-card">
       <h3>تسجيل نسخة احتياطية</h3>
       <p class="muted">
         النسخ الاحتياطية التلقائية تعمل أسبوعياً عبر Edge Function مجدولة (راجع
-        <code>supabase/functions/backup</code>)، وتظهر هنا تلقائياً بعد كل تشغيل،
-        ويمكن استعادة أي منها مباشرة بزر "استعادة" أدناه (المسؤول فقط).
+        <code>supabase/functions/backup</code>)، وتظهر هنا تلقائياً بعد كل تشغيل، ويمكن
+        ${canRestore ? "استعادتها مباشرة من هنا." : "استعادتها من قِبل مدير النظام فقط."}
         يمكنك أيضاً تصدير نسخة يدوية فورية بالأسفل، أو تسجيل نسخة وثّقتها بنفسك.
       </p>
       <div class="form-grid">
@@ -52,20 +55,19 @@ export async function renderBackupsSection(box) {
     showToast("تم تسجيل النسخة", "success");
     box.querySelector("#b-url").value = "";
     box.querySelector("#b-notes").value = "";
-    loadBackupsTable(box);
+    loadBackupsTable(box, canRestore);
   });
 
-  loadBackupsTable(box);
+  loadBackupsTable(box, canRestore);
 }
 
-async function loadBackupsTable(box) {
+async function loadBackupsTable(box, canRestore) {
   const table = box.querySelector("#backups-table");
   table.innerHTML = loadingHTML();
   const { data, error } = await supabase
     .from("backups")
     .select("id, backup_date, backup_time, backup_type, notes, download_url, file_path")
     .order("backup_date", { ascending: false })
-    .order("backup_time", { ascending: false })
     .limit(50);
   if (error) {
     handleError(error, "تحميل سجل النسخ الاحتياطية");
@@ -76,113 +78,98 @@ async function loadBackupsTable(box) {
     table.innerHTML = emptyHTML("لا توجد نسخ موثّقة بعد");
     return;
   }
-
-  const profile = await getCurrentProfileSafe();
-  const canRestore = isAdmin(profile);
-
   table.innerHTML = data
     .map(
-      (b) => `<div class="list-row" data-id="${b.id}" data-path="${escapeHtml(b.file_path ?? "")}">
+      (b) => `<div class="list-row" data-path="${b.file_path ?? ""}">
       <b>${escapeHtml(b.backup_type ?? "نسخة")}</b>
       <span>${b.backup_date ?? ""} ${b.backup_time ?? ""}</span>
       ${b.notes ? `<span>${escapeHtml(b.notes)}</span>` : ""}
       <div class="row-actions">
         ${b.download_url ? `<a href="${b.download_url}" target="_blank" rel="noopener" class="mini-btn">تحميل ↗</a>` : ""}
-        ${canRestore && b.file_path ? `<button class="mini-btn danger-mini restore-btn">↩️ استعادة</button>` : ""}
+        ${canRestore && b.file_path ? `<button class="mini-btn restore-btn danger">♻️ استعادة</button>` : ""}
       </div>
     </div>`
     )
     .join("");
 
+  if (!canRestore) return;
   table.querySelectorAll(".restore-btn").forEach((btn) => {
     btn.addEventListener("click", (e) => {
-      const row = e.target.closest(".list-row");
-      openRestoreConfirmModal(row.dataset.path, () => loadBackupsTable(box));
+      const path = e.target.closest(".list-row").dataset.path;
+      openRestoreConfirmModal(path, () => loadBackupsTable(box, canRestore));
     });
   });
 }
 
-async function getCurrentProfileSafe() {
-  try {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return null;
-    const { data } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    return data ?? null;
-  } catch (_) {
-    return null;
-  }
-}
-
 /**
- * نافذة تأكيد قبل استعادة نسخة احتياطية (عملية خطيرة تستبدل بيانات حالية).
- * @param {string} path - عمود file_path في جدول backups
- * @param {() => void} onDone - يُستدعى بعد نجاح/فشل الاستعادة لتحديث الجدول
+ * نافذة تأكيد قبل الاستعادة: تحذّر صراحة من استبدال البيانات، وتتيح
+ * اختيار "دمج" (upsert فوق الموجود) أو "استبدال" (حذف ثم إدراج).
  */
 function openRestoreConfirmModal(path, onDone) {
   const overlay = document.createElement("div");
   overlay.className = "tenant-overlay";
   overlay.innerHTML = `
-    <div class="tenant-sheet" style="max-width:420px;">
-      <button class="close-btn" id="restore-close">✕</button>
-      <h2>⚠️ تأكيد استعادة النسخة الاحتياطية</h2>
-      <p>
-        هذه العملية ستستبدل البيانات الحالية في قاعدة البيانات ببيانات هذه النسخة
-        (سيتم تحديث السجلات المطابقة وإدراج أي سجلات مفقودة). لا يمكن التراجع عن
-        هذا الإجراء تلقائياً. هل أنت متأكد من المتابعة؟
+    <div class="tenant-sheet restore-modal-sheet" dir="rtl">
+      <h3>⚠️ تأكيد استعادة نسخة احتياطية</h3>
+      <p class="muted">
+        سيتم استرجاع بيانات المستأجرين والمساحات والمخالفات والمستندات والإيجارات
+        والدفعات من هذه النسخة. <b>هذا الإجراء قد يستبدل بيانات حالية ولا يمكن التراجع
+        عنه</b> إلا باستعادة نسخة أخرى لاحقاً.
       </p>
-      <div class="report-modal-actions">
-        <button id="restore-cancel" class="mini-btn">إلغاء</button>
-        <button id="restore-confirm" class="mini-btn danger-mini">نعم، استعادة الآن</button>
+      <div class="restore-options">
+        <label class="restore-option">
+          <input type="radio" name="restore-mode" value="merge" checked />
+          <div>
+            <b>دمج (موصى به)</b>
+            <div class="muted">تحديث السجلات المطابقة بمعرّفها (id) وإضافة الناقص، دون حذف أي شيء آخر.</div>
+          </div>
+        </label>
+        <label class="restore-option">
+          <input type="radio" name="restore-mode" value="replace" />
+          <div>
+            <b>استبدال كامل</b>
+            <div class="muted">حذف كل البيانات الحالية في الجداول المستعادة أولاً، ثم إدراج بيانات النسخة فقط.</div>
+          </div>
+        </label>
       </div>
-      <div id="restore-result" class="report-result"></div>
+      <div class="modal-actions">
+        <button id="restore-cancel-btn" class="mini-btn">إلغاء</button>
+        <button id="restore-confirm-btn" class="mini-btn danger">تأكيد الاستعادة</button>
+      </div>
     </div>
   `;
   document.body.appendChild(overlay);
 
   const close = () => overlay.remove();
-  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
-  overlay.querySelector("#restore-close").addEventListener("click", close);
-  overlay.querySelector("#restore-cancel").addEventListener("click", close);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector("#restore-cancel-btn").addEventListener("click", close);
 
-  overlay.querySelector("#restore-confirm").addEventListener("click", async () => {
-    const confirmBtn = overlay.querySelector("#restore-confirm");
-    const resultBox = overlay.querySelector("#restore-result");
+  overlay.querySelector("#restore-confirm-btn").addEventListener("click", async () => {
+    const mode = overlay.querySelector('input[name="restore-mode"]:checked')?.value || "merge";
+    const confirmBtn = overlay.querySelector("#restore-confirm-btn");
     confirmBtn.disabled = true;
     confirmBtn.textContent = "جارٍ الاستعادة...";
-    resultBox.innerHTML = "";
-
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) throw new Error("no_session");
-
-      const res = await fetch(RESTORE_FUNCTION_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({ path }),
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const { data, error } = await supabase.functions.invoke("restore-backup", {
+        body: { path, mode },
+        headers: { Authorization: `Bearer ${session?.access_token}` },
       });
-      const json = await res.json();
+      if (error) throw error;
+      if (data?.success === false) throw new Error(data.error || "فشلت الاستعادة");
 
-      if (!res.ok || !json.success) {
-        if (json.partial) {
-          showToast(`تمت استعادة جزئية: ${json.total_restored ?? 0} سجل، مع بعض الأخطاء`, "warning");
-        } else {
-          throw new Error(json.error || `HTTP ${res.status}`);
-        }
-      } else {
-        showToast(`تمت الاستعادة بنجاح (${json.total_restored ?? 0} سجل)`, "success");
-      }
-
-      await logAction("WARNING", "RESTORE", `استعادة نسخة احتياطية: ${path}`, "backups");
-      resultBox.innerHTML = `<p class="muted">${escapeHtml(JSON.stringify(json.summary ?? {}, null, 2))}</p>`;
-      onDone();
-      setTimeout(close, 1800);
+      await logAction("WARNING", "RESTORE", `استعادة نسخة (${mode === "replace" ? "استبدال" : "دمج"}) من ${path}`, "backups");
+      showToast("تمت الاستعادة بنجاح ✅", "success");
+      close();
+      onDone?.();
     } catch (err) {
-      handleError(err, "استعادة النسخة الاحتياطية");
+      handleError(err, "استعادة نسخة احتياطية");
       confirmBtn.disabled = false;
-      confirmBtn.textContent = "نعم، استعادة الآن";
+      confirmBtn.textContent = "تأكيد الاستعادة";
     }
   });
 }

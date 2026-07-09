@@ -75,14 +75,11 @@ Deno.serve(async (req) => {
     if (signError) throw new Error(`فشل إنشاء رابط تحميل موقّت: ${signError.message}`);
 
     // 4) تسجيل العملية في جدول backups ليظهر في لوحة الإدارة
-    //    نسجّل file_path (المسار الدائم في Storage) وليس فقط download_url
-    //    (الرابط الموقّت الذي تنتهي صلاحيته خلال أسبوع)، حتى تتمكن Edge
-    //    Function الأخرى "restore-backup" من الوصول للملف لاحقاً بأمان.
     const { error: logError } = await supabase.from("backups").insert({
       backup_type: "تلقائي (كامل)",
       download_url: signedData?.signedUrl ?? null,
-      file_path: path,
-      notes: `نسخة مجدولة تلقائياً — ${TABLES.length} جدول، ${rowCount} سجل. الرابط صالح لمدة 7 أيام (لكن يمكن استعادتها دائماً من لوحة الإدارة).`,
+      file_path: path, // يلزم لميزة الاستعادة (restore-backup) كي تعرف أي ملف تقرأ من Storage
+      notes: `نسخة مجدولة تلقائياً — ${TABLES.length} جدول، ${rowCount} سجل. الرابط صالح لمدة 7 أيام.`,
       user_id: null,
     });
     if (logError) {
